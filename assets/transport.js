@@ -39,10 +39,38 @@
     function setMode(value){pause();mode=value==='midi'?'midi':'bpm';$('sync-panel').hidden=mode!=='midi';$('bpm-label').hidden=mode==='midi';onDiscontinuity();status();pauseUI();onModeChanged();}
 
     $('audio-import').onclick=()=>$('audio-input').click();
-    $('audio-input').onchange=()=>{
+    let pendingAudio=null;
+    function checkAudio(file){
+      return new Promise((resolve,reject)=>{
+        const test=new Audio(),url=URL.createObjectURL(file);
+        const timer=setTimeout(()=>finish('音频读取超时'),30000);
+        function finish(error){
+          clearTimeout(timer);test.onloadeddata=test.onerror=null;
+          test.removeAttribute('src');test.load();URL.revokeObjectURL(url);
+          if(error)reject(Error(error));else resolve();
+        }
+        test.preload='auto';test.muted=true;
+        test.onloadeddata=()=>finish(Number.isFinite(test.duration)&&test.duration>0?'':'音频时长无效');
+        test.onerror=()=>finish('浏览器无法解码这份音频，请检查文件或编码');
+        test.src=url;
+      });
+    }
+    function replaceAudio(file,source,retain){
+      const next=URL.createObjectURL(file),old=audioURL;
+      if(!retain)savedPosition=0;
+      else if(old&&Number.isFinite(audio.currentTime))savedPosition=ProjectFrames.frameAt(audio.currentTime,fps());
+      audioGeneration++;audioURL=next;audioSource=source;audio.src=next;audio.load();
+      if(old)URL.revokeObjectURL(old);
+      waiting=false;status();onDiscontinuity();
+    }
+    $('audio-input').onchange=async()=>{
       const f=$('audio-input').files[0];$('audio-input').value='';if(!f)return;
-      pause();audioGeneration++;if(audioURL)URL.revokeObjectURL(audioURL);audioURL=URL.createObjectURL(f);const retain=same(audioSource,meta(f));audioSource=meta(f);if(!retain)savedPosition=0;
-      audio.src=audioURL;audio.load();waiting=false;status();onDiscontinuity();
+      pause();const generation=++audioGeneration,task=pendingAudio=checkAudio(f);
+      try{
+        await task;if(generation!==audioGeneration)return;
+        const source=meta(f);replaceAudio(f,source,same(audioSource,source));
+      }catch(e){if(generation===audioGeneration)toast('音频关联失败：'+e.message);}
+      finally{if(pendingAudio===task)pendingAudio=null;}
     };
     audio.onloadedmetadata=()=>{if(!Number.isFinite(audio.duration)){toast('音频时长无法读取，请换用 WAV、MP3 等常见格式');return;}$('audio-seek').max=ProjectFrames.eventFrame(audio.duration,fps());$('audio-position').max=$('audio-seek').max;audio.currentTime=Math.min(savedPosition/fps(),audio.duration);status();updatePosition();onDiscontinuity();};
     audio.onerror=()=>{pause();const old=audioURL;audioURL=null;if(old)URL.revokeObjectURL(old);status();toast('浏览器无法解码这份音频，请转换为 WAV 或 MP3 后重试');};
@@ -53,7 +81,7 @@
     $('midi-import').onclick=()=>{midiTarget=current();if(midiTarget)$('midi-input').click();};
     $('midi-input').onchange=async()=>{
       const files=[...$('midi-input').files],target=midiTarget;$('midi-input').value='';if(!target)return;pause();const generation=++midiGeneration,epoch=loadEpoch;let first;
-      for(const f of files){try{if(f.size>20*1024*1024)throw Error('MIDI 超过 20 MB，请先导出所需分轨');const parsed=MidiTimeline.parse(await f.arrayBuffer());if(generation!==midiGeneration||epoch!==loadEpoch)return;if(!parsed.tracks.some(t=>t.notes.length))throw Error('此 MIDI 没有有效的 Note On 音符');const source=meta(f);let entry=library.find(e=>same(e.source,source));if(entry){entry.parsed=parsed;entry.source=source;}else{entry={id:crypto.randomUUID(),source,parsed};library.push(entry);}first??=entry;}catch(e){toast(f.name+'：'+e.message);}}
+      for(const f of files){try{if(f.size>20*1024*1024)throw Error('MIDI 超过 20 MB，请先导出所需分轨');const parsed=MidiTimeline.parse(await f.arrayBuffer());if(generation!==midiGeneration||epoch!==loadEpoch)return;if(!parsed.tracks.some(t=>t.notes.length))throw Error('此 MIDI 没有有效的 Note On 音符');const source=meta(f);let entry=library.find(e=>same(e.source,source));if(entry){entry.parsed=parsed;entry.source=source;}else{if(library.length>=500)throw Error('最多支持 500 份 MIDI');entry={id:crypto.randomUUID(),source,parsed};library.push(entry);}first??=entry;}catch(e){toast(f.name+'：'+e.message);}}
       if(first&&target.settings.preview_midi?.file_id!==first.id)assign(first,target);rebuild();
     };
     $('midi-track').onchange=()=>{pause();const b=binding();if(b){const [track_index,channel]=$('midi-track').value.split(':').map(Number);Object.assign(b,{track_index,channel});onBindingChanged();rebuild();}};
@@ -73,20 +101,23 @@
     async function play(){if(!ready()){toast('请先导入音频、MIDI，并选择分轨');return false;}if(audio.ended||audio.currentTime>=audio.duration)seek(0);startFrame=ProjectFrames.frameAt(audio.currentTime,fps());audio.currentTime=startFrame/fps();playSession=true;const token=++playEpoch,generation=audioGeneration;try{await audio.play();if(token!==playEpoch||generation!==audioGeneration)return false;return true;}catch{if(token===playEpoch){playSession=false;toast('音频播放未启动，请再次点击播放');}return false;}}
     function exportState(){return {mode,pause_behavior:pauseBehavior,audio_source:audioSource,audio_offset_frames:offset,offset_rule:'midi_frame = audio_frame + audio_offset_frames',material_offset_rule:'material_event_frame = midi_note_frame + material_offset_frames',positive_offset:'later-on-midi-timeline',position_frame:audioURL?ProjectFrames.frameAt(audio.currentTime,fps()):savedPosition,midi_sources:library.map(f=>({id:f.id,source:f.source}))};}
     function validateState(s){if(s===undefined)return;if(!s||!['bpm','midi'].includes(s.mode)||!Number.isSafeInteger(s.audio_offset_frames)||!Number.isSafeInteger(s.position_frame)||s.position_frame<0||s.offset_rule!=='midi_frame = audio_frame + audio_offset_frames'||!Array.isArray(s.midi_sources)||s.midi_sources.length>500)throw Error('音频 / MIDI 预览配置无效');if(s.pause_behavior!==undefined&&!['hold','return'].includes(s.pause_behavior))throw Error('暂停模式无效');const ids=new Set();for(const f of s.midi_sources){if(!f||typeof f.id!=='string'||ids.has(f.id)||typeof f.source?.filename!=='string')throw Error('MIDI 文件标识无效');ids.add(f.id);}if(s.audio_source!==null&&typeof s.audio_source?.filename!=='string')throw Error('音频文件信息无效');}
-    function restore(s){validateState(s);pause();pauseBehavior=s?.pause_behavior||'hold';pauseUI();loadEpoch++;midiGeneration++;audioGeneration++;audio.removeAttribute('src');audio.load();if(audioURL)URL.revokeObjectURL(audioURL);audioURL=null;audioSource=s?.audio_source||null;savedPosition=s?.position_frame||0;offset=s?.audio_offset_frames||0;library.splice(0,library.length,...(s?.midi_sources||[]).map(f=>({...f,parsed:null})));audioOffsetUI.sync();setMode(s?.mode||'bpm');rebuild();updatePosition();}
+    function restore(s){validateState(s);pause();pauseBehavior=s?.pause_behavior||'hold';pauseUI();loadEpoch++;midiGeneration++;audioGeneration++;pendingAudio=null;audio.removeAttribute('src');audio.load();if(audioURL)URL.revokeObjectURL(audioURL);audioURL=null;audioSource=s?.audio_source||null;savedPosition=s?.position_frame||0;offset=s?.audio_offset_frames||0;library.splice(0,library.length,...(s?.midi_sources||[]).map(f=>({...f,parsed:null})));audioOffsetUI.sync();setMode(s?.mode||'bpm');rebuild();updatePosition();}
     async function relinkFolder(files){
-      pause();const epoch=loadEpoch,report=[],jobs=[];
+      pause();const epoch=loadEpoch,audioToken=audioGeneration,midiToken=midiGeneration,report=[],jobs=[];
       const entries=library.map(entry=>({kind:'MIDI',entry,source:entry.source}));
       if(audioSource)entries.unshift({kind:'音频',source:audioSource});
       for(const job of entries){const hit=ProjectExchange.match(job.source,files);if(hit.status!=='matched'){report.push({...job,status:hit.status});continue;}
-        try{let parsed=null;if(job.entry){if(hit.file.size>20*1024*1024)throw Error('MIDI 超过 20 MB');parsed=MidiTimeline.parse(await hit.file.arrayBuffer());if(!parsed.tracks.some(t=>t.notes.length))throw Error('MIDI 没有有效音符');}
+        try{let parsed=null;if(job.entry){if(hit.file.size>20*1024*1024)throw Error('MIDI 超过 20 MB');parsed=MidiTimeline.parse(await hit.file.arrayBuffer());if(!parsed.tracks.some(t=>t.notes.length))throw Error('MIDI 没有有效音符');}else await checkAudio(hit.file);
           if(epoch!==loadEpoch)throw Error('工程已切换，取消文件关联');jobs.push({...job,file:hit.file,parsed});
         }catch(e){report.push({...job,status:'error',message:e.message});}
       }
       if(epoch!==loadEpoch)return [];
       for(const job of jobs){const source={...job.source,...meta(job.file),relative_path:ProjectExchange.pathOf(job.file)};
+        if(job.entry?midiGeneration!==midiToken:audioGeneration!==audioToken||pendingAudio){
+          report.push({...job,status:'error',message:'已选择其他文件，跳过此次自动关联'});continue;
+        }
         if(job.entry){job.entry.parsed=job.parsed;job.entry.source=source;}
-        else{audioGeneration++;if(audioURL&&Number.isFinite(audio.currentTime))savedPosition=ProjectFrames.frameAt(audio.currentTime,fps());if(audioURL)URL.revokeObjectURL(audioURL);audioURL=URL.createObjectURL(job.file);audioSource=source;audio.src=audioURL;audio.load();waiting=false;}
+        else replaceAudio(job.file,source,true);
         report.push({...job,status:'matched'});
       }
       rebuild();return report.map(({kind,source,status,message})=>({kind,name:source.filename,status,message}));
@@ -100,6 +131,6 @@
         midiFrames:ProjectFrames.eventFrame(file().parsed.duration,fps())
       };
     }
-    return {exportTimeline,relinkFolder,setPauseBehavior:value=>{pauseBehavior=value==='hold'?'hold':'return';pauseUI();},bindCurrent,pause,play,setMode,mode:()=>mode,running:()=>!audio.paused&&!audio.seeking&&!waiting,sample:()=>ProjectFrames.at(eventFrames,ProjectFrames.frameAt(audio.currentTime||0,fps())+offset,current()?.settings.material_offset_frames||0),changeFps:(old)=>{offset=ProjectFrames.round(offset*fps()/old);savedPosition=ProjectFrames.round(savedPosition*fps()/old);audioOffsetUI.sync();materialOffsetUI.sync();if(Number.isFinite(audio.duration)){$('audio-seek').max=ProjectFrames.eventFrame(audio.duration,fps());$('audio-position').max=$('audio-seek').max;}rebuild();updatePosition();},refresh:status,updatePosition,exportState,validateState,restore};
+    return {audioPending:()=>pendingAudio,exportTimeline,relinkFolder,setPauseBehavior:value=>{pauseBehavior=value==='hold'?'hold':'return';pauseUI();},bindCurrent,pause,play,setMode,mode:()=>mode,running:()=>!audio.paused&&!audio.seeking&&!waiting,sample:()=>ProjectFrames.at(eventFrames,ProjectFrames.frameAt(audio.currentTime||0,fps())+offset,current()?.settings.material_offset_frames||0),changeFps:(old)=>{offset=ProjectFrames.round(offset*fps()/old);savedPosition=ProjectFrames.round(savedPosition*fps()/old);audioOffsetUI.sync();materialOffsetUI.sync();if(Number.isFinite(audio.duration)){$('audio-seek').max=ProjectFrames.eventFrame(audio.duration,fps());$('audio-position').max=$('audio-seek').max;}rebuild();updatePosition();},refresh:status,updatePosition,exportState,validateState,restore};
   };
 })(window);

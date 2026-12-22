@@ -1,0 +1,44 @@
+// 只对可信的四季动效台 v1.0.0 解压目录运行。Node.js，无第三方依赖。
+'use strict';
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+assert(process.argv[2], 'node scripts/check-release.cjs <发行版目录>');
+const dir = path.resolve(process.argv[2], 'assets');
+const load = name => require(path.join(dir, name));
+const manifest = load('release-manifest.json');
+assert.deepEqual(manifest.project_schemas, [33, 34, 37, 38, 39, 40]);
+const F = load('frames.js'), G = load('geometry.js');
+const window = { ProjectFrames: F, MaterialGeometry: G };
+vm.runInNewContext(fs.readFileSync(path.join(dir, 'compound-frame.js'), 'utf8'), {window});
+const C = window.CompoundFrame;
+assert.equal(C.OFFSET_SEMANTICS, 'ordered-boolean-stack-frame-offset-pivots');
+for (const fps of [30, 60]) {
+  assert.deepEqual(F.events([0, 0, .001, .002], fps), [0, 1]);
+  const s = F.addEffectStack(F.defaults(fps));
+  const g = s.geometry;
+  G.toPixels(g, 200, 100);
+  g.anchor = [0, 0];
+  g.frame.anchor = [1, .5];
+  const stack = C.ensure(s, 200, 100, fps);
+  stack.parts[0].offset_px = [20, -5];
+  C.validate(s);
+  const part = C.operand(s, stack.parts[0], 200, 100);
+  assert.deepEqual([...part.center], [120, 45]);
+  assert.deepEqual([...part.pivot], [220, 45]);
+  const mirrored = G.effectMatrix(part.pivot, {scale:1, rotation:0, mirror:-1, mirrorY:1}, part.center);
+  assert.deepEqual(G.mapPoint(mirrored, [125, 45]), [115, 45]);
+  const scale = F.createEffect('scale', fps, null, 'xy');
+  Object.assign(scale.params, {locked:false, start:1, end:2, y_start:1, y_end:.5});
+  const opacity = F.createEffect('opacity', fps, null, 'alpha');
+  Object.assign(opacity.params, {start:100, end:25});
+  s.effects = [scale, opacity];
+  const pre = F.sample(s, null, -1, fps);
+  assert.deepEqual([pre.scaleX, pre.scaleY, pre.opacity], [2, .5, .25]);
+  const first = F.sample(s, 0, 0, fps);
+  assert.deepEqual([first.scaleX, first.scaleY, first.opacity], [1, 1, 1]);
+  scale.params.locked = true;
+  assert.equal(F.sample(s, null, -1, fps).scaleY, 2);
+}
+console.log('通过：清单、同帧去重、偏移与框中心、双轴锁定、首音前与首音不透明度。');

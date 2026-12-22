@@ -5,7 +5,11 @@
 /* Standalone ES3 JSON codec. Parses data without eval or third-party AE globals. */
 var YTPMVJSON=(function(){
  function parse(s){var p=0,depth=0;function ws(){while(p<s.length&&/\s/.test(s.charAt(p)))p++;}function fail(){throw Error('JSON 格式错误，位置 '+p);}function str(){var out='';p++;while(p<s.length){var c=s.charAt(p++);if(c==='"')return out;if(c==='\\'){c=s.charAt(p++);var m={'"':'"','\\':'\\','/':'/','b':'\b','f':'\f','n':'\n','r':'\r','t':'\t'};if(c==='u'){var h=s.substr(p,4);if(!/^[0-9a-fA-F]{4}$/.test(h))fail();out+=String.fromCharCode(parseInt(h,16));p+=4;}else if(m.hasOwnProperty(c))out+=m[c];else fail();}else {if(c.charCodeAt(0)<32)fail();out+=c;}}fail();}
- function value(){ws();if(++depth>100)throw Error('JSON 嵌套过深');var c=s.charAt(p),v,k;if(c==='"')v=str();else if(c==='['){p++;v=[];ws();if(s.charAt(p)!==']'){while(true){v.push(value());ws();if(s.charAt(p)!==',')break;p++;}}if(s.charAt(p++)!==']')fail();}else if(c==='{'){p++;v={};ws();if(s.charAt(p)!=='}'){while(true){ws();if(s.charAt(p)!=='"')fail();k=str();if(k==='__proto__'||k==='constructor'||k==='prototype')throw Error('JSON 属性名不受支持');ws();if(s.charAt(p++)!==':')fail();v[k]=value();ws();if(s.charAt(p)!==',')break;p++;}}if(s.charAt(p++)!=='}')fail();}else {var match=/^(?:true|false|null|-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)/.exec(s.substring(p));if(!match)fail();k=match[0];p+=k.length;if(k==='true')v=true;else if(k==='false')v=false;else if(k==='null')v=null;else {v=Number(k);if(!isFinite(v))fail();}}depth--;return v;}var result=value();ws();if(p!==s.length)fail();return result;}
+ function value(){ws();if(++depth>100)throw Error('JSON 嵌套过深');var c=s.charAt(p),v,k;if(c==='"')v=str();else if(c==='['){p++;v=[];ws();if(s.charAt(p)!==']'){while(true){v.push(value());ws();if(s.charAt(p)!==',')break;p++;}}if(s.charAt(p++)!==']')fail();}else if(c==='{'){p++;v={};ws();if(s.charAt(p)!=='}'){while(true){ws();if(s.charAt(p)!=='"')fail();k=str();if(k==='__proto__'||k==='constructor'||k==='prototype')throw Error('JSON 属性名不受支持');ws();if(s.charAt(p++)!==':')fail();v[k]=value();ws();if(s.charAt(p)!==',')break;p++;}}if(s.charAt(p++)!=='}')fail();}else {var start=p;
+ // Limit each match to its token. Copying the entire remaining JSON per
+ // number is quadratic on large project files in ExtendScript.
+ while(p<s.length&&' \t\r\n,]}'.indexOf(s.charAt(p))<0)p++;
+ var match=/^(?:true|false|null|-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)$/.exec(s.substring(start,p));if(!match)fail();k=match[0];if(k==='true')v=true;else if(k==='false')v=false;else if(k==='null')v=null;else {v=Number(k);if(!isFinite(v))fail();}}depth--;return v;}var result=value();ws();if(p!==s.length)fail();return result;}
  function stringify(v){function quote(s){return '"'+s.replace(/["\\\x00-\x1f]/g,function(c){var m={'"':'\\"','\\':'\\\\','\b':'\\b','\f':'\\f','\n':'\\n','\r':'\\r','\t':'\\t'};return m[c]||'\\u'+('0000'+c.charCodeAt(0).toString(16)).slice(-4);})+'"';}function enc(x,d){if(d>100)throw Error('JSON 嵌套过深');if(x===null)return 'null';if(typeof x==='string')return quote(x);if(typeof x==='number')return isFinite(x)?String(x):'null';if(typeof x==='boolean')return String(x);if(typeof x!=='object')return undefined;var a=[],k,t;if(x instanceof Array){for(k=0;k<x.length;k++)a.push(enc(x[k],d+1)||'null');return '['+a.join(',')+']';}for(k in x)if(Object.prototype.hasOwnProperty.call(x,k)){t=enc(x[k],d+1);if(t!==undefined)a.push(quote(k)+':'+t);}return '{'+a.join(',')+'}';}return enc(v,0);}
  return {parse:parse,stringify:stringify};
 })();
@@ -171,18 +175,25 @@ var YTPMVTiming=this.YTPMVTiming;
     }
     function gridSettings(c, fps) {
         var p={time_unit:'project-frames',start_frame:Number(c.effect('YTPMV_START_FRAME')(1)),end_frame:Number(c.effect('YTPMV_END_FRAME')(1)),rate:Number(c.effect('YTPMV_RATE')(1))};
+        // Slider Control is float32, while the time grid uses signed hundredths.
+        var exact=Math.round(p.rate*100)/100;
+        if(Math.abs(p.rate-exact)<=Math.abs(exact)*6e-8)p.rate=exact;
         valid(p);p.fps=fps;return p;
     }
     var grid=typeof module==='object'&&module.exports?require('../project-timing.js'):root.ProjectTiming;
     function gridPrelude(){return role.toString()+'\n'+grid.valid.toString()+'\n'+gridSettings.toString()+'\n';}
-    function gridProcessing(){
+    function gridProcessing(sourceFps){
         return gridPrelude()+grid.sourceIndex.toString()+'\n'+
             'var c=role(thisComp,"ytpmv:time:1"),p=gridSettings(c,1/thisComp.frameDuration);\n'+
             'var f=Math.max(0,Math.min(p.end_frame-p.start_frame,Math.floor(time*p.fps+1e-7)));\n'+
             'var t=(p.rate<0?p.end_frame-f:p.start_frame+f)*Math.abs(p.rate)/p.fps;\n'+
             'var r=Number(c.effect("YTPMV_SOURCE_FPS")(1));if(!(r>0))throw Error("源帧率无效");\n'+
-            'var n=sourceIndex(t,r,Math.max(1,Math.ceil(thisLayer.source.duration*r-1e-7)));\n'+
-            'Math.min((n+0.5)/r,Math.max(0,thisLayer.source.duration-0.000001));';
+            // Select the web frame by its precise rate, then seek on AE's own
+            // footage grid. An intentional slider override keeps its custom step.
+            'var step=1/r;\n'+
+            (sourceFps>0?'var originalFps='+Number(sourceFps)+';if(Math.abs(r-originalFps)<=originalFps*6e-8){r=originalFps;step=thisLayer.source.frameDuration||1/r;}\n':'')+
+            'var n=sourceIndex(t,r,Math.max(1,Math.ceil(thisLayer.source.duration/step-1e-7)));\n'+
+            'Math.min((n+0.5)*step,Math.max(0,thisLayer.source.duration-0.000001));';
     }
     function gridInstance(visibility){
         return gridPrelude()+grid.position.toString()+'\n'+
@@ -249,7 +260,13 @@ var YTPMVAE = (function () {
             effect.property('ADBE Geometry2-0009').setValue(0);
             effect.property('ADBE Geometry2-0010').setValue(0);
             var opacity=effect.property('ADBE Geometry2-0008');opacity.setValue(100);opacity.expression=expression;
-            if(opacity.expressionError)throw Error(opacity.expressionError);
+            // AE 18 can transiently disable a valid expression on first
+            // assignment. Re-evaluate once, then propagate any persistent error.
+            if(opacity.expressionError){
+                opacity.expression='';
+                opacity.expression=expression;
+                if(opacity.expressionError||!opacity.expressionEnabled)throw Error(opacity.expressionError||'显示控制表达式未启用');
+            }
         }catch(e){effect.remove();throw e;}
         return effect;
     }
@@ -285,7 +302,7 @@ var YTPMVAE = (function () {
             ctl = control(processing, '时间处理参数', 'ytpmv:time:1', id);
             if(p.grid){slider(ctl,'YTPMV_START_FRAME',p.startFrame);slider(ctl,'YTPMV_END_FRAME',p.endFrame);slider(ctl,'YTPMV_SOURCE_FPS',p.sourceFps);}else{slider(ctl, 'YTPMV_START', p.start); slider(ctl, 'YTPMV_END', p.end);}slider(ctl, 'YTPMV_RATE', p.rate);
             if(still){source.startTime=0;source.inPoint=0;source.outPoint=p.processingDuration;}
-            else remap(source, p.grid?YTPMVExpressions.gridProcessing():YTPMVExpressions.processing());
+            else remap(source, p.grid?YTPMVExpressions.gridProcessing(p.sourceFps):YTPMVExpressions.processing());
             instance = comp('连续轨道-' + footage.name, footage.width, footage.height);
             tag(instance, 'instance', id);
             layer = instance.layers.add(processing); layer.name = '处理后的素材'; layer.audioEnabled = false;
@@ -413,10 +430,12 @@ var YTPMVSpatialCore=this.YTPMVSpatialCore;
  }
  function prepare(s,W,H,core,spatial,effects){
   var original=s.compound_frame;
-  core.keys(original,original.parts?'parts|operators|motion_mode':'a|b|operation','组合框');
+  core.keys(original,original.parts?'parts|operators|motion_mode|pivot_mode':'a|b|operation','组合框');
   var c=normalized(s),list=c.parts,ops=c.operators,mode=c.motion_mode;
   if(!(list instanceof Array)||!list.length||!(ops instanceof Array)||ops.length!==list.length-1||
    (mode!=='group'&&mode!=='individual'&&mode!=='legacy-combined'))throw Error('组合框列表或动效模式无效');
+  if(c.pivot_mode!==undefined&&c.pivot_mode!=='frame-offset'&&c.pivot_mode!=='shape-center')throw Error('形状锚点模式无效');
+  var maxW=0,maxH=0;
   var result={parts:[],operators:ops,mode:mode,selection:null,envelope:null},seen={};
   for(var i=0;i<list.length;i++){
    var part=list[i],op=ops[i-1];
@@ -438,12 +457,31 @@ var YTPMVSpatialCore=this.YTPMVSpatialCore;
    var halfW=path.rect.w/2,halfH=path.rect.h/2,angle=(part.angle_deg%360)*Math.PI/180,co=Math.abs(Math.cos(angle)),si=Math.abs(Math.sin(angle));
    var box=bounds(center[0],center[1],halfW*co+halfH*si,halfW*si+halfH*co);
    result.selection=join(result.selection,box);
-   if(animated){var env=effects.envelope(entries),radius=Math.sqrt(halfW*halfW+halfH*halfH)*env.scale+Math.sqrt(env.x*env.x+env.y*env.y);box=bounds(center[0],center[1],radius,radius);}
+   maxW=Math.max(maxW,path.rect.w);maxH=Math.max(maxH,path.rect.h);
+   result.parts.push({id:part.id,path:path,center:center,angle:part.angle_deg%360,animated:animated,entries:entries,options:options,box:box});
+  }
+  // The reference is fixed before offsets and boolean operators. A rotated
+  // path needs an inverse rotation of its local anchor to keep its rest pose.
+  var dx=0,dy=0;
+  if(c.pivot_mode==='frame-offset'){
+   dx=(s.geometry.frame.anchor[0]-.5)*maxW;dy=(s.geometry.frame.anchor[1]-.5)*maxH;
+   result.sharedAnchor=[W/2+dx,H/2+dy];
+  }
+  for(i=0;i<list.length;i++){
+   var item=result.parts[i];op=ops[i-1];box=item.box;center=item.center;
+   halfW=item.path.rect.w/2;halfH=item.path.rect.h/2;angle=item.angle*Math.PI/180;
+   item.pivot=[center[0]+dx,center[1]+dy];
+   item.localAnchor=[dx*Math.cos(angle)+dy*Math.sin(angle),dy*Math.cos(angle)-dx*Math.sin(angle)];
+   if(item.animated){
+    var env=effects.envelope(item.entries);
+    var rx=halfW+Math.abs(item.localAnchor[0]),ry=halfH+Math.abs(item.localAnchor[1]);
+    var radius=Math.sqrt(rx*rx+ry*ry)*env.scale+Math.sqrt(dx*dx+dy*dy)+Math.sqrt(env.x*env.x+env.y*env.y);
+    box=bounds(center[0],center[1],radius,radius);
+   }
    if(!halfW||!halfH)box=null;
    if(!i)result.envelope=box;
    else if(op==='intersection')result.envelope=intersect(result.envelope,box);
    else if(op!=='subtract')result.envelope=join(result.envelope,box);
-   result.parts.push({id:part.id,path:path,center:center,angle:part.angle_deg%360,animated:animated,entries:entries,options:options});
   }
   result.group=mode==='individual'?[]:s.frame_effect.effects;
   result.groupActive=mode!=='individual'&&active(s.frame_effect);
@@ -454,6 +492,10 @@ var YTPMVSpatialCore=this.YTPMVSpatialCore;
   if(r.width>0&&r.height>0)b={left:r.left,top:r.top,right:r.left+r.width,bottom:r.top+r.height};
   function pivot(p){return [b.left+(b.right-b.left)*p[0],b.top+(b.bottom-b.top)*p[1]];}
   var center=pivot([.5,.5]),anchor=pivot(g.frame.anchor),env=effects.envelope(c.group);
+  if(c.sharedAnchor){
+   if(c.parts.length===1)anchor=c.parts[0].pivot;
+   else if(c.mode==='individual')anchor=c.sharedAnchor;
+  }
   var ext=c.mode==='group'?b:c.envelope||b;
   var x=Math.max(Math.abs(ext.left-anchor[0]),Math.abs(ext.right-anchor[0])),y=Math.max(Math.abs(ext.top-anchor[1]),Math.abs(ext.bottom-anchor[1]));
   var pad=2+g.frame.stroke.width_px*Math.max(1,env.scale);
@@ -484,7 +526,8 @@ var YTPMVCompoundShapes=(function(){
    var source=reference?reference+'.content('+index+')':null;
    pathAt(group.property('ADBE Vectors Group'),part.path,[0,0],source);
    var t=group.property('ADBE Vector Transform Group');
-   t.property(attributes[0]).setValue(part.center);
+   t.property('ADBE Vector Anchor').setValue(part.localAnchor);
+   t.property(attributes[0]).setValue(part.pivot);
    t.property(attributes[2]).setValue(part.angle);
    if(part.path.rect.w===0||part.path.rect.h===0)t.property(attributes[1]).setValue([0,0]);
    if(source){
@@ -514,6 +557,11 @@ var YTPMVCompoundShapes=(function(){
    var tag='ytpmv:shape-part:'+part.id;
    var l=createNull(r.instance,'形状 '+part.id+'-动效',tag,r.id),o=part.options;
    transform(l,[0,0],[0,0],[100,100],0);
+   if(plan.sharedAnchor){
+    var point=l.property('ADBE Effect Parade').addProperty('ADBE Point Control');
+    point.name='YTPMV_OPTIONS_CENTER';
+    point.property(1).setValue([part.center[0]-part.pivot[0],part.center[1]-part.pivot[1]]);
+   }
    slider(l,'YTPMV_FLIP_X',o.horizontal?1:0);slider(l,'YTPMV_FLIP_Y',o.vertical?1:0);
    slider(l,'YTPMV_FOUR',o.four?1:0);slider(l,'YTPMV_ROTATE',o.rotate?1:0);slider(l,'YTPMV_ANGLE',o.angle);
    for(var j=0;j<part.entries.length;j++){
@@ -599,11 +647,14 @@ var YTPMVSpatial=(function(){
         return l;
     }
     function strokeOpacity(shape){
-        var dimensions='var dim=role(thisComp,"ytpmv:shape-mask:1").content(1)("ADBE Vector Rect Size");var positive=dim[0]>0&&dim[1]>0;';
+        // The stroke path is already linked to the mask. Only access its
+        // local path and parent, even during repeated imports and reordering.
+        var dimensions='var dim=thisLayer.content(1)("ADBE Vector Rect Size");var positive=dim[0]>0&&dim[1]>0;';
         if(shape==='ellipse')dimensions=dimensions.replace('ADBE Vector Rect Size','ADBE Vector Ellipse Size');
-        else if(shape==='polygon'||shape==='star')dimensions='var positive=role(thisComp,"ytpmv:shape-mask:1").content(1)("ADBE Vector Star Outer Radius")>0;';
-        if(shape==='star')dimensions='var path=role(thisComp,"ytpmv:shape-mask:1").content(1);var positive=Math.max(path("ADBE Vector Star Outer Radius"),path("ADBE Vector Star Inner Radius"))>0;';
-        return role.toString()+'\nvar sc=role(thisComp,"ytpmv:frame-motion:1").transform.scale; '+dimensions+'\npositive && sc[0]!==0 && sc[1]!==0 ? role(thisComp,"ytpmv:frame-motion:1").transform.opacity : 0;';
+        else if(shape==='polygon')dimensions='var positive=thisLayer.content(1)("ADBE Vector Star Outer Radius")>0;';
+        else if(shape==='star')dimensions='var path=thisLayer.content(1);var positive=Math.max(path("ADBE Vector Star Outer Radius"),path("ADBE Vector Star Inner Radius"))>0;';
+        else if(shape==='compound')dimensions='var positive=true;';
+        return 'var frameCtl=thisLayer.parent;var sc=frameCtl.transform.scale;\n'+dimensions+'\npositive && sc[0]!==0 && sc[1]!==0 ? frameCtl.transform.opacity : 0;';
     }
     function create(footage,timing,geometry,materialState,frameState,canvas,compound){
         YTPMVAE.checkHost();
@@ -620,6 +671,8 @@ var YTPMVSpatial=(function(){
             var top=r.main.layer(1);transform(top,[p.canvas[0]/2,p.canvas[1]/2],[p.canvas[0]/2,p.canvas[1]/2],[100,100],0);
             var material=nullLayer(r.instance,'素材动效-锚点','ytpmv:material-motion:1',r.id);
             var frame=nullLayer(r.instance,'框动效-锚点','ytpmv:frame-motion:1',r.id);
+            // AE nulls start at zero opacity. Both controllers multiply the user's own keys.
+            material.property('ADBE Transform Group').property('ADBE Opacity').setValue(100);
             frame.property('ADBE Transform Group').property('ADBE Opacity').setValue(100);
             motion(material,p.materialAnchor,p.material,p.origin,p.optionsCenter);motion(frame,p.frameAnchor,p.frame,p.origin,p.optionsCenter);
             r.layer.parent=material;
@@ -631,8 +684,6 @@ var YTPMVSpatial=(function(){
             mask.moveBefore(r.layer);r.layer.trackMatteType=TrackMatteType.ALPHA;
             var stroke=shape(r.instance,p,'框描边','ytpmv:shape-stroke:1',r.id,true,true,compound);
             stroke.parent=frame;transform(stroke,[0,0],[0,0],[100,100],0);stroke.moveBefore(mask);
-            var opacity=compound?role.toString()+'\nvar f=role(thisComp,"ytpmv:frame-motion:1").transform;f.scale[0]&&f.scale[1]?f.opacity:0;':strokeOpacity(p.shape);
-            YTPMVAE.visibility(stroke,opacity);
             var strokeMatte=null;
             if(p.stroke.alignment!=='center'){
                 strokeMatte=shape(r.instance,p,'描边范围','ytpmv:stroke-matte:1',r.id,false,true,compound);
@@ -644,6 +695,7 @@ var YTPMVSpatial=(function(){
                 var controllers=[material,frame];for(var ci=0;ci<controllers.length;ci++){var control=controllers[ci].property('ADBE Effect Parade').addProperty('ADBE Point Control');control.name='YTPMV_OPTIONS_CENTER';control.property(1).setValue(p.optionsCenter);if(!compound)control.property(1).expression=role.toString()+'\nrole(thisComp,"ytpmv:shape-mask:1").content(1)("'+posName+'");';}
             }
             material.moveToBeginning();frame.moveToBeginning();
+            YTPMVAE.visibility(stroke,strokeOpacity(compound?'compound':p.shape));
             r.spatial={plan:p,material:material,frame:frame,mask:mask,stroke:stroke,strokeMatte:strokeMatte};
             return r;
         }catch(e){
@@ -1010,17 +1062,21 @@ var YTPMVPixelEffects=(function(){
   }G.prepare(geometry);P.prepare(pixel);return {geometry:geometry,pixels:pixel};
  }
  function scene(s,fps){keys(s,'width|height|durationFrames|autoFrame|durationMode','场景');if((fps!==30&&fps!==60)||!integer(s.width,4,30000)||!integer(s.height,4,30000)||!integer(s.durationFrames,1,fps*10800)||(s.durationMode!==undefined&&s.durationMode!=='manual'&&s.durationMode!=='audio')||(s.autoFrame!==undefined&&s.autoFrame!=='reject'&&s.autoFrame!=='source-rectangle'))throw Error('场景尺寸、时长或 auto 框策略无效');return s;}
- function supportedVersion(n){return integer(n,28,38);}
+ function supportedVersion(n){return integer(n,28,40);}
  function singleTrack(c){
   if(c.schema_version>=35){
-   var rule=c.schema_version<=36?'two-geometric-operands-then-boolean-then-frame-motion':'ordered-boolean-stack-exclusive-motion';
+   // AE 2021 ExtendScript associates chained ternaries differently from Node.
+   var rule='ordered-boolean-stack-exclusive-motion';
+   if(c.schema_version>=39)rule='ordered-boolean-stack-frame-offset-pivots';
+   else if(c.schema_version<=36)rule='two-geometric-operands-then-boolean-then-frame-motion';
    if(!c.semantics||c.semantics.compound_frame!==rule)throw Error('组合框配置语义无效');
   }
   for(var i=0;i<(c.materials||[]).length;i++){
    var setting=c.materials[i].settings,compound=setting&&setting.compound_frame;
    if(compound!==undefined&&(!compound||c.schema_version<35||((c.schema_version>=37)!==(compound.parts instanceof Array))))throw Error('形状列表与配置版本不匹配');
+   if(compound&&(c.schema_version>=39?(compound.pivot_mode!=='frame-offset'&&compound.pivot_mode!=='shape-center'):compound.pivot_mode!==undefined))throw Error('形状锚点与配置版本不匹配');
   }
-  if(c.schema_version!==32&&c.schema_version!==34&&c.schema_version!==36&&c.schema_version!==38){if(c.export_scope!==undefined)throw Error('单轨配置需要单轨格式');return false;}
+  if(c.schema_version!==32&&c.schema_version!==34&&c.schema_version!==36&&c.schema_version!==38&&c.schema_version!==40){if(c.export_scope!==undefined)throw Error('单轨配置需要单轨格式');return false;}
   var m=c.materials,p=c.preview;
   if(c.export_scope!=='single-track'||!m||m.length!==1||!p||p.audio_source||p.audio_offset_frames!==0||!p.midi_sources||p.midi_sources.length!==1||!m[0].settings.preview_midi||p.midi_sources[0].id!==m[0].settings.preview_midi.file_id)throw Error('单轨配置范围或 MIDI 绑定无效');
   return true;
@@ -1093,7 +1149,7 @@ var YTPMVImporter=(function(){
  function same(a,b,fields){if(!a||!b)return false;for(var i=0;i<fields.length;i++)if(a[fields[i]]!==b[fields[i]])return false;return true;}
  function preflight(b){
   YTPMVAE.checkHost();if(!b||b.format!=='ytpmv-ae-import'||b.version!==1||typeof b.id!=='string'||!b.id||!b.source||!b.source.configuration||!b.appearance||b.appearance.pixelRenderer!=='ae-native'||b.appearance.blurEdges!=='native-transparent'||b.appearance.exposure!=='native-including-strong-exposure')throw Error('不是当前支持的 AE 导入包');
-  var c=b.source.configuration;if(c.format!=='ytpmv-material-effects'||!YTPMVImportCore.supportedVersion(c.schema_version)||!c.materials||!b.materials||c.materials.length!==b.materials.length||!c.materials.length||c.materials.length>100||!b.resources||b.resources.length>301)throw Error('配置版本或素材清单不匹配');YTPMVImportCore.singleTrack(c);YTPMVImportCore.scene(b.scene,c.fps);
+  var c=b.source.configuration;if(c.format!=='ytpmv-material-effects'||!YTPMVImportCore.supportedVersion(c.schema_version)||!c.materials||!b.materials||c.materials.length!==b.materials.length||!c.materials.length||c.materials.length>500||!b.resources||b.resources.length>1001)throw Error('配置版本或素材清单不匹配');YTPMVImportCore.singleTrack(c);YTPMVImportCore.scene(b.scene,c.fps);
   var semantics={trigger:'note-on',retrigger:'restart-selected-effects-on-both-layers',chords:'one-trigger-per-project-frame-per-material',window:'independent-animated-mask',pre_note:'virtual-note-minus-one-at-effect-end;clip-forward-terminal;four-step-phase-3'};for(var k in semantics)if(semantics.hasOwnProperty(k)&&(!c.semantics||c.semantics[k]!==semantics[k]))throw Error('不支持的配置语义：'+k);
   for(var i=1;i<=app.project.numItems;i++)if(app.project.item(i).comment==='ytpmv:import:1|'+b.id)throw Error('此导入包已存在，不覆盖已编辑工程');
   var resources=resourceMap(b),plans=[],seen={},hasPixels=false;for(var k in resources)if(resources.hasOwnProperty(k))fileCheck(resources[k]);
@@ -1204,7 +1260,7 @@ var YTPMVNativeMidi=(function(){
 /* AE-native file association and package preparation. No shell/runtime dependency. */
 var YTPMVNativeImport=(function(){
  function read(file,binary){file=new File(file);if(!file.exists||file.length>20*1024*1024)throw Error('文件不存在或超过 20 MB：'+file.fsName);file.encoding=binary?'BINARY':'UTF-8';if(!file.open('r'))throw Error('无法读取：'+file.fsName);try{return file.read();}finally{file.close();}}
- function load(file){var c=JSON.parse(read(file,false).replace(/^\uFEFF/,''));if(c.format!=='ytpmv-material-effects'||!YTPMVImportCore.supportedVersion(c.schema_version))throw Error('请选择动效台 schema28–38 配置；旧配置请先在动效台打开并重新导出');if(!(c.materials instanceof Array)||!c.materials.length||c.materials.length>100||!c.preview||!(c.preview.midi_sources instanceof Array)||(c.fps!==30&&c.fps!==60))throw Error('配置清单或帧率无效');for(var i=0;i<c.materials.length;i++){if(c.schema_version>=31&&c.materials[i].settings.geometry.options_pivot!=='frame-center')throw Error('缺少框中心动效选项规则');var f=c.materials[i].settings.geometry.frame;if(c.schema_version<30&&(f.shape==='star'||f.round_corners_px>0))throw Error('星形与多边形圆角需要 schema30 配置');}YTPMVImportCore.singleTrack(c);return c;}
+ function load(file){var c=JSON.parse(read(file,false).replace(/^\uFEFF/,''));if(c.format!=='ytpmv-material-effects'||!YTPMVImportCore.supportedVersion(c.schema_version))throw Error('请选择动效台 schema28–40 配置；旧配置请先在动效台打开并重新导出');if(c.materials instanceof Array&&c.materials.length>500)throw Error('配置有 '+c.materials.length+' 份素材，最多支持 500 份，请分批导入。');if(!(c.materials instanceof Array)||!c.materials.length||!c.preview||!(c.preview.midi_sources instanceof Array)||c.preview.midi_sources.length>500||(c.fps!==30&&c.fps!==60))throw Error('配置清单或帧率无效');for(var i=0;i<c.materials.length;i++){if(c.schema_version>=31&&c.materials[i].settings.geometry.options_pivot!=='frame-center')throw Error('缺少框中心动效选项规则');var f=c.materials[i].settings.geometry.frame;if(c.schema_version<30&&(f.shape==='star'||f.round_corners_px>0))throw Error('星形与多边形圆角需要 schema30 配置');}YTPMVImportCore.singleTrack(c);return c;}
  function rows(c){YTPMVImportCore.singleTrack(c);var out=[],seen={};function add(kind,id,source,label){if(typeof id!=='string'||!id||seen.hasOwnProperty(kind+'$'+id)||!source||typeof source.filename!=='string'||!source.filename||/[\\\/]/.test(source.filename))throw Error('资源 ID 或文件名无效');seen[kind+'$'+id]=true;out.push({kind:kind,id:id,source:source,label:label,path:null,status:'未关联',manual:false});}for(var i=0;i<c.materials.length;i++)add('material',c.materials[i].id,c.materials[i].source,c.materials[i].settings.name);for(i=0;i<c.preview.midi_sources.length;i++){var m=c.preview.midi_sources[i];add('midi',m.id,m.source,m.source.filename);}if(c.preview.audio_source)add('audio','audio',c.preview.audio_source,'项目音频');return out;}
  function scan(folder,recursive,progress){var index={},count=0,visited={};function walk(dir,depth){if(depth>32)throw Error('文件夹层级过深');var key='$'+dir.fsName.toLowerCase();if(visited.hasOwnProperty(key))return;visited[key]=true;var files=dir.getFiles();for(var i=0;i<files.length;i++){if(++count>50000)throw Error('目录过大，请选择更具体的素材文件夹');var f=files[i];if(f.alias)continue;if(f instanceof Folder){if(recursive)walk(f,depth+1);}else {var k='$'+File.decode(f.name).toLowerCase();if(!index.hasOwnProperty(k))index[k]=[];index[k].push(f.fsName);}if(progress&&count%200===0)progress('查找文件：'+count);}}walk(folder,0);return index;}
  function match(rows,index){for(var i=0;i<rows.length;i++){var r=rows[i];if(r.manual)continue;var found=index['$'+r.source.filename.toLowerCase()]||[];if(!found.length&&r.path&&new File(r.path).exists)continue;r.path=null;if(found.length===1){r.path=found[0];r.status='已关联';}else r.status=found.length?'重名，请指定':'未找到';}return rows;}
@@ -1256,8 +1312,20 @@ var YTPMVRenderedTrack=(function(){
   if(fps===59.94)fps=60000/1001;
   var first=new File(directory.fsName+'/'+prefix+'000000.png');
   if(!first.exists||fps<1||fps>120)throw Error('PNG 序列缺少第 0 帧或输出帧率无效。');
-  var second=new File(directory.fsName+'/'+prefix+'000001.png');
-  return {name:sequence[1],color:first,fps:fps,sequence:second.exists};
+  var entries=directory.getFiles(),seen={},count=0;
+  for(var i=0;i<entries.length;i++){
+   if(!(entries[i] instanceof File))continue;
+   var base=File.decode(entries[i].name);
+   if(base.slice(0,prefix.length).toLowerCase()!==prefix.toLowerCase())continue;
+   var match=/^(\d{6,})\.png$/i.exec(base.slice(prefix.length));
+   if(!match)continue;
+   var n=Number(match[1]);
+   if(seen[n])throw Error('PNG 序列中有重复帧号 '+n+'。');
+   seen[n]=true;count++;
+  }
+  if(!count)throw Error('无法读取 PNG 序列所在目录。');
+  for(var j=0;j<count;j++)if(!seen[j])throw Error('PNG 序列缺少第 '+j+' 帧，请补齐后重新导入。');
+  return {name:sequence[1],color:first,fps:fps,sequence:count>1,count:count};
  }
  function run(file,target){
   var p=identify(file),items=[],layers=[],selection=[],i;
@@ -1281,7 +1349,10 @@ var YTPMVRenderedTrack=(function(){
   YTPMVAE.beginUndo('YTPMV Rendered Track');
   try{
    var color=load(p.color,p.sequence),mask=null;
-   if(p.sequence)color.mainSource.conformFrameRate=p.fps;
+   if(p.sequence){
+    color.mainSource.conformFrameRate=p.fps;
+    if(Math.round(color.duration*color.frameRate)!==p.count)throw Error('AE 识别的 PNG 帧数与文件数量不一致，请检查序列命名。');
+   }
    var fps=p.fps||color.frameRate;
    var duration=p.fps&&!p.sequence?1/fps:color.duration;
    if(p.matte){

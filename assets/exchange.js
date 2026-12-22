@@ -2,8 +2,16 @@
 (function(root){
   'use strict';
   const copy=x=>JSON.parse(JSON.stringify(x));
-  function jsonData(value,limit=1024*1024){
-    let nodes=0;function walk(v,depth){if(depth>32||++nodes>100000)throw Error('扩展数据过深或过大');if(v===null||typeof v==='boolean'||typeof v==='string')return;if(typeof v==='number'&&Number.isFinite(v))return;if(Array.isArray(v)){v.forEach(x=>walk(x,depth+1));return;}if(v&&typeof v==='object'){for(const [k,x] of Object.entries(v)){if(['__proto__','prototype','constructor'].includes(k))throw Error('扩展数据包含不允许的键');walk(x,depth+1);}return;}throw Error('扩展必须是纯 JSON 数据');}walk(value,0);if(new TextEncoder().encode(JSON.stringify(value)).length>limit)throw Error('扩展数据超过大小限制；请改用外部资源引用');return value;
+  function jsonData(value,limit=1024*1024,maxNodes=100000){
+    let nodes=0;function walk(v,depth){if(depth>32||++nodes>maxNodes)throw Error('扩展数据过深或过大');if(v===null||typeof v==='boolean'||typeof v==='string')return;if(typeof v==='number'&&Number.isFinite(v))return;if(Array.isArray(v)){v.forEach(x=>walk(x,depth+1));return;}if(v&&typeof v==='object'){for(const [k,x] of Object.entries(v)){if(['__proto__','prototype','constructor'].includes(k))throw Error('扩展数据包含不允许的键');walk(x,depth+1);}return;}throw Error('扩展必须是纯 JSON 数据');}walk(value,0);if(new TextEncoder().encode(JSON.stringify(value)).length>limit)throw Error('扩展数据超过大小限制；请改用外部资源引用');return value;
+  }
+  // A complete project contains up to 500 separate settings trees.
+  function projectData(data,limit=20*1024*1024){return jsonData(data,limit,1000000);}
+  // The actual download must fit the same UTF-8 byte limit as both importers.
+  function projectText(data,limit=20*1024*1024){
+    projectData(data,limit);
+    const pretty=JSON.stringify(data,null,2);
+    return new TextEncoder().encode(pretty).length<=limit?pretty:JSON.stringify(data);
   }
   function record(r){jsonData(r);if(!r||typeof r.id!=='string'||!r.id||typeof r.type!=='string'||!r.type||!Number.isSafeInteger(r.version)||r.version<1||!r.params||typeof r.params!=='object'||Array.isArray(r.params)||!r.recipe||typeof r.recipe!=='object'||Array.isArray(r.recipe))throw Error('未支持项需要 id、type、version、params 和 recipe');return r;}
   function layer(s){const list=s?.unsupported_effects;if(list===undefined)return;if(!Array.isArray(list)||list.length>32)throw Error('每层最多保留 32 个未支持效果');const ids=new Set();for(const r of list){record(r);if(ids.has(r.id)||!['before-effects','after-effects','after-note-options'].includes(r.stage))throw Error('未支持效果的标识或处理顺序无效');ids.add(r.id);}}
@@ -25,5 +33,5 @@
     if(!candidates.length)return {status:'missing'};
     if(candidates.length!==1)return {status:'ambiguous'};return {status:'matched',file:candidates[0]};
   }
-  const api={copy,jsonData,record,layer,context,fresh,next,incomplete,pathOf,match};if(typeof module==='object')module.exports=api;else root.ProjectExchange=api;
+  const api={copy,jsonData,projectData,projectText,record,layer,context,fresh,next,incomplete,pathOf,match};if(typeof module==='object')module.exports=api;else root.ProjectExchange=api;
 })(typeof window==='object'?window:globalThis);

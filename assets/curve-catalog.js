@@ -1,13 +1,13 @@
-// Standard CSS easing curves plus a symmetric smoothstep.
+// Public built-ins. Keep the original order, handles and effect defaults.
 (function(root){
   const curves=[
-    ['linear','线性',[0,0,1,1]],
-    ['ease','缓动',[.25,.1,.25,1]],
-    ['ease-in','缓入',[.42,0,1,1]],
-    ['ease-out','缓出',[0,0,.58,1]],
-    ['ease-in-out','缓入缓出',[.42,0,.58,1]],
-    ['smoothstep','平滑过渡',[1/3,0,2/3,1]]
+    ['linear','预设一',[0,0,1,1]],
+    ['long-settle-out','预设二',[0,0,0,1]],
+    ['punch-out','预设三',[0,.8,.2,1]],
+    ['dramatic-s','预设四',[.8,0,.2,1]],
+    ['snap-s','预设五',[1,0,0,1]],
+    ['middle-drift','预设六',[0,1,1,0]]
   ].map(([id,name,control_points])=>({type:'cubic-bezier',id,name,control_points}));
-  const catalog={curves,motion:curves[3],flash:curves[3]};
+  const catalog={curves,motion:curves[1],flash:curves[2]};
   if(typeof module==='object')module.exports=catalog;else root.CurveCatalog=catalog;
 })(typeof window==='object'?window:globalThis);

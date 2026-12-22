@@ -46,11 +46,12 @@
     if(stack?.motion_mode==='group'){
       points=corners(G.rect(basis,W,H));
     }else if(stack){
+      const ref=root.CompoundFrame.anchorRect(settings,W,H);
       points=stack.parts.flatMap(item=>{
-        const part=root.CompoundFrame.operand(settings,item,W,H);
+        const part=root.CompoundFrame.operand(settings,item,W,H,ref);
         const rotation={type:'rotate',params:{start_deg:part.angle,end_deg:part.angle}};
         const layer={...part.motion,effects:[...part.motion.effects,rotation]};
-        return corners(envelope(corners(part.rect),part.center,layer,part.center));
+        return corners(envelope(corners(part.localRect),part.pivot,layer,part.center));
       });
     }
     const frame=envelope(points,G.frameAnchor(basis,W,H),F.frameMotion(settings),G.optionsCenter(basis,W,H));

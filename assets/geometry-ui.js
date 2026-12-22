@@ -17,20 +17,18 @@
         list.scrollTop+=row.getBoundingClientRect().bottom-list.getBoundingClientRect().bottom;
     };
     function showStack(s,ready){
-      const stack=s.compound_frame,parts=stack?.parts||[];
-
-      const rows=parts.map(part=>[part.id,CompoundFrame.frameOf(s,part).shape]);
-      const key=JSON.stringify([shapeId,rows,stack?.operators,s.geometry.frame.mode,s.geometry.frame.shape]);
-      const list=$('shape-stack-list');
-      if(key!==listKey||stack!==listOwner){
-        listOwner=stack;listKey=key;list.replaceChildren();
-        if(!stack && s.geometry.frame.mode==='custom'){
-          const row=document.createElement('div');row.className='shape-stack-row';
-          const first=document.createElement('button');first.type='button';first.className='shape-select';
-          first.textContent='形状 1 · '+shapeNames[s.geometry.frame.shape];
-          first.setAttribute('aria-pressed','true');first.title='更换形状';
-          first.onclick=()=>picker(true);row.append(first);list.append(row);
-        }
+      const custom=s.geometry.frame.mode==='custom',stack=s.compound_frame;
+      const parts=stack?.parts||(custom?[{id:1}]:[]);
+      $('frame-picker-open').hidden=custom;
+      $('compound-toggle').hidden=!custom;
+      $('compound-toggle').disabled=!ready;
+      if(!stack)shapeId=1;
+      else shapeId=selectedPart().id;
+      const rows=parts.map(part=>[part.id,(part.frame||s.geometry.frame).shape]);
+      const key=JSON.stringify([shapeId,rows,stack?.operators]);
+      const list=$('shape-stack-list'),owner=stack||s;
+      if(key!==listKey||owner!==listOwner){
+        listOwner=owner;listKey=key;list.replaceChildren();
         parts.forEach((part,index)=>{
           if(index){
             const op=document.createElement('select');op.className='shape-operator';
@@ -45,42 +43,64 @@
             const b=document.createElement('button');b.type='button';b.textContent=label;b.title=title;b.setAttribute('aria-label',title);
             b.onclick=action;row.append(b);return b;
           }
-          const select=button('形状 '+part.id+' · '+shapeNames[rows[index][1]],'编辑形状 '+part.id,()=>{shapeId=part.id;stop();sync();});
+          const active=part.id===shapeId;
+          const select=button('形状 '+part.id+' · '+shapeNames[rows[index][1]],(active?'更换':'编辑')+'形状 '+part.id,()=>{
+            if(active){picker(true);return;}
+            shapeId=part.id;stop();sync();
+          });
           select.className='shape-select';select.dataset.shapeId=part.id;
-          select.setAttribute('aria-pressed',String(part===selectedPart()));
-          for(const [delta,label] of [[-1,'↑'],[1,'↓']]){
+          select.setAttribute('aria-pressed',String(active));
+          if(parts.length>1)for(const [delta,label] of [[-1,'↑'],[1,'↓']]){
             const btn=button(label,(delta<0?'上移':'下移')+'形状 '+part.id,()=>{
               CompoundFrame.move(s,index,delta);shapeId=part.id;stackChanged();
             });
             btn.disabled=index+delta<0||index+delta>=parts.length;
           }
           button('×','移除形状 '+part.id,()=>{
-            if(!confirm('移除形状 '+part.id+' 和它的动效？'))return;
+            const message=parts.length===1?'移除最后一个形状，恢复原素材范围？':'移除形状 '+part.id+' 和它的动效？';
+            if(!confirm(message))return;
             CompoundFrame.remove(s,index);
             shapeId=s.compound_frame?.parts[Math.min(index,s.compound_frame.parts.length-1)].id||1;
-            stackChanged();
-          }).disabled=parts.length===1;
+            stackChanged();focusPickerButton();
+          });
           list.append(row);
         });
       }
-      $('compound-toggle').disabled=!ready||s.geometry.frame.mode==='unsupported';
-      $('compound-geometry').hidden=!ready||s.geometry.frame.mode!=='custom';
-      const part=selectedPart();
-      for(const [id,value] of [['shape-offset-x',part?.offset_px[0]],['shape-offset-y',part?.offset_px[1]],['shape-angle',part?.angle_deg]]){
-        if(document.activeElement!==$(id))$(id).value=value??0;
-      }
+      const {W,H}=dimensions(),values=shapeValues();
+      shapeControls.forEach(([id,rangeId],i)=>{
+        const value=values[i],input=$(id),range=$(rangeId),max=Math.max([W,H,360][i],Math.ceil(Math.abs(value)));
+        range.min=-max;range.max=max;range.value=value;
+        if(document.activeElement!==input)input.value=+value.toFixed(4);
+      });
     }
-    for(const [index,id] of ['shape-offset-x','shape-offset-y','shape-angle'].entries()){
+    const shapeControls=[['shape-offset-x','shape-offset-x-range'],['shape-offset-y','shape-offset-y-range'],['polygon-rotation-number','polygon-rotation']];
+    function shapeValues(){
+      const part=selectedPart(),f=selectedFrame();
+      return [...(part?.offset_px||[0,0]),(part?.angle_deg||0)+(G.isPolystar(f)?f.rotation_deg||0:0)];
+    }
+    shapeControls.forEach((ids,i)=>ids.forEach(id=>{
       const input=$(id);
       input.oninput=()=>{
-        if(!Number.isFinite(input.valueAsNumber))return;
-        const {W,H}=dimensions();
-        CompoundFrame.ensure(current().settings,W,H,Number($('project-fps').value));
-        const part=selectedPart();
-        if(index===2)part.angle_deg=input.valueAsNumber;else part.offset_px[index]=input.valueAsNumber;
+        const value=Number(input.value);
+        if(!current()||input.value===''||!Number.isFinite(value))return;
+        const s=current().settings,f=selectedFrame();
+        if(i===2&&G.isPolystar(f)){
+          // Previously saved polygon angles may include a separate group rotation.
+          f.rotation_deg=value-(selectedPart()?.angle_deg||0);
+        }else{
+          const {W,H}=dimensions();
+          const stack=CompoundFrame.ensure(s,W,H,Number($('project-fps').value)),part=selectedPart();
+          if(i===2)part.angle_deg=value;
+          else{stack.pivot_mode='frame-offset';part.offset_px[i]=value;}
+        }
         stop();apply();
       };
-      input.onchange=sync;
+      input.onchange=()=>{input.value=shapeValues()[i];sync();};
+      input.onblur=()=>{if(current())sync();};
+    }));
+    function focusPickerButton(){
+      const selected=$('shape-stack-list').querySelector('[aria-pressed=true]');
+      ($('frame-picker-open').hidden&&selected?selected:$('frame-picker-open')).focus();
     }
     function picker(open,adding=false){
       addingShape=open&&adding;
@@ -90,17 +110,30 @@
       if(open){sync();$('frame-picker-back').focus();}
     }
     function cancelPick(){
-      const from=addingShape?'compound-toggle':'frame-picker-open';
-      picker(false);$(from).focus();
+      const adding=addingShape;
+      picker(false);if(adding)$('compound-toggle').focus();else focusPickerButton();
     }
     $('frame-picker-open').onclick=()=>picker(true);
     $('frame-picker-back').onclick=cancelPick;
     $('frame-picker').onkeydown=e=>{if(e.key==='Escape'){e.preventDefault();cancelPick();}};
+    function anchorOwner(){
+      const s=current().settings;
+      if(anchorTarget!=='frame')return s.geometry;
+      if(s.compound_frame)s.compound_frame.pivot_mode='frame-offset';
+      return s.geometry.frame;
+    }
     function setAnchorTarget(target){anchorTarget=target;stop();sync();}
     $('material-anchor-tab').onclick=()=>setAnchorTarget('material');$('frame-anchor-tab').onclick=()=>setAnchorTarget('frame');
-    $('material-pivot-to-frame').onclick=()=>{if(!current())return;stop();const g=current().settings.geometry;g.anchor=[...g.frame.anchor];apply();};
+    $('material-pivot-to-frame').onclick=()=>{
+      if(!current())return;
+      stop();
+      const s=current().settings,{W,H}=dimensions(),basis=CompoundFrame.basis(s,W,H);
+      const r=G.rect(basis,W,H),p=G.frameAnchor(basis,W,H);
+      s.geometry.anchor=[r.w?(p[0]-r.x)/r.w:s.geometry.frame.anchor[0],r.h?(p[1]-r.y)/r.h:s.geometry.frame.anchor[1]];
+      apply();
+    };
     const names=['左上','上方','右上','左方','中心','右方','左下','下方','右下'];
-    names.forEach((name,i)=>{const b=document.createElement('button');b.type='button';b.title=name;b.setAttribute('aria-label','锚点：'+name);b.dataset.x=(i%3)/2;b.dataset.y=Math.floor(i/3)/2;b.textContent=i===4?'⊙':'•';b.onclick=()=>{if(!current())return;stop();const g=current().settings.geometry;(anchorTarget==='frame'?g.frame:g).anchor=[Number(b.dataset.x),Number(b.dataset.y)];apply();};$('anchor-grid').append(b);});
+    names.forEach((name,i)=>{const b=document.createElement('button');b.type='button';b.title=name;b.setAttribute('aria-label','锚点：'+name);b.dataset.x=(i%3)/2;b.dataset.y=Math.floor(i/3)/2;b.textContent=i===4?'⊙':'•';b.onclick=()=>{if(!current())return;stop();anchorOwner().anchor=[Number(b.dataset.x),Number(b.dataset.y)];apply();};$('anchor-grid').append(b);});
     names.forEach((name,i)=>{const b=document.createElement('button');b.type='button';b.title='素材对齐：'+name;b.setAttribute('aria-label',b.title);b.textContent=i===4?'⊙':'•';b.onclick=()=>{const a=current();if(!a)return;stop();const {W,H}=dimensions();G.alignMaterial(CompoundFrame.basis(a.settings,W,H),W,H,(i%3)/2,Math.floor(i/3)/2);apply();};$('frame-grid').append(b);});
     $('frame-to-anchor').onclick=()=>{if(!current())return;stop();const {W,H}=dimensions();G.materialToFrameAnchor(CompoundFrame.basis(current().settings,W,H),W,H);apply();};
     function dimensions(){const s=current()?.source;return {W:s?.width||960,H:s?.height||540};}
@@ -112,7 +145,6 @@
       for(const [id,value,max] of [['x',g.transform.position_px[0],W],['y',g.transform.position_px[1],H],['rotation',g.transform.rotation_deg,180],['scale',g.transform.scale*100,300]]){const range=$('material-'+id),input=$('material-'+id+'-number');range.max=max;range.min=id==='scale'?0:-max;range.value=value;if(document.activeElement!==input)input.value=+value.toFixed(2);}
       for(const [i,id] of ['anchor-x','anchor-y'].entries()){const input=$(id);input.value=+(anchor[i]*100).toFixed(2);input.removeAttribute('min');input.removeAttribute('max');input.setAttribute('aria-label',(anchorTarget==='frame'?'素材框锚点 ':'素材锚点 ')+(i?'Y':'X'));}
       for(const b of $('anchor-grid').children)b.setAttribute('aria-pressed',String(Math.abs(Number(b.dataset.x)-anchor[0])<1e-6&&Math.abs(Number(b.dataset.y)-anchor[1])<1e-6));
-      $('frame-current').textContent=ready?(f.mode==='unsupported'?'当前：未支持的框':f.mode==='auto'?'当前：不指定（原素材范围）':'当前：'+({rectangle:'矩形',ellipse:'圆形',polygon:'正多边形',star:'多边星形'}[f.shape]||'矩形')):'请先关联素材，读取原片尺寸';
       $('frame-options').disabled=f.mode!=='custom'||!ready;$('frame-options').hidden=f.mode!=='custom'||!ready;$('stroke-settings').hidden=f.mode==='unsupported';$('frame-alignment-controls').disabled=!ready||f.mode==='unsupported';
       for(const b of $('frame-picker').querySelectorAll('[data-frame]'))b.setAttribute('aria-pressed',String(!addingShape&&b.dataset.frame===(f.mode==='unsupported'?'unsupported':f.mode==='auto'?'auto':f.shape)));
       $('rectangular-options').hidden=G.isPolystar(f);$('polygon-options').hidden=!G.isPolystar(f);$('frame-roundness').hidden=f.shape==='ellipse';$('star-inner-radius-row').hidden=f.shape!=='star';
@@ -120,14 +152,18 @@
         for(const b of $('frame-ratios').children)b.setAttribute('aria-pressed',String(b.dataset.aspect===f.aspect));
         $('frame-lock').setAttribute('aria-pressed',String(f.locked));$('frame-lock-label').textContent=f.locked?'已锁定':'未锁定';$('frame-lock').querySelector('.lock-shackle').setAttribute('d',f.locked?'M8 10V7a4 4 0 0 1 8 0v3':'M8 10V7a4 4 0 0 1 8 0');$('frame-lock').title=f.locked?'解除比例锁定（切换为自定义）':'锁定当前宽高比例';$('frame-lock').disabled=!f.locked&&((f.width_px===0)!==(f.height_px===0));
         for(const [id,value,max] of [['width',f.width_px,Math.max(W,H)],['height',f.height_px,Math.max(W,H)],['radius',f.radius_px,Math.min(W,H)/2]]){const range=$('frame-'+id),input=$('frame-'+id+'-number');range.max=max;range.value=Math.min(value,max);if(document.activeElement!==input)input.value=+value.toFixed(2);}
-        if(G.isPolystar(f))for(const [id,value,max] of [['points',f.points,20],['radius',f.outer_radius_px,Math.max(W,H)/2],['rotation',f.rotation_deg,360],['inner-radius',f.inner_radius_px??f.outer_radius_px/2,Math.max(W,H)/2],['round-corners',f.round_corners_px||0,Math.max(W,H)/2]]){const range=$('polygon-'+id),input=$('polygon-'+id+'-number');range.max=max;range.value=id==='rotation'?((value%360)+360)%360:Math.min(value,max);if(document.activeElement!==input)input.value=+value.toFixed(2);}
+        if(G.isPolystar(f))for(const [id,value,max] of [['points',f.points,20],['radius',f.outer_radius_px,Math.max(W,H)/2],['inner-radius',f.inner_radius_px??f.outer_radius_px/2,Math.max(W,H)/2],['round-corners',f.round_corners_px||0,Math.max(W,H)/2]]){const range=$('polygon-'+id),input=$('polygon-'+id+'-number');range.max=max;range.value=Math.min(value,max);if(document.activeElement!==input)input.value=+value.toFixed(2);}
 
       }layout();
     }
     function layout(){const a=current();if(!a)return;const {W,H}=dimensions(),stage=$('drop-zone'),source=getKind()==='source',g=a.settings.geometry;let L=drag?.L||G.layout(g,W,H,stage.clientWidth,stage.clientHeight,source);
       if(source&&!drag&&a.settings.compound_frame){
         const basis=CompoundFrame.basis(a.settings,W,H);
-        const extent=[L.view,...a.settings.compound_frame.parts.map(part=>CompoundFrame.operand(a.settings,part,W,H).extent)];
+        const extent=[L.view,...a.settings.compound_frame.parts.map(part=>CompoundFrame.operand(a.settings,part,W,H,null).extent)];
+        if(basis.frameAnchorRect){
+          const [x,y]=CompoundFrame.operand(a.settings,selectedPart(),W,H).pivot;
+          extent.push({x,y,w:0,h:0});
+        }
         for(const [x,y] of [G.frameAnchor(basis,W,H),G.materialAnchor(basis,W,H)])extent.push({x,y,w:0,h:0});
         const rx=Math.max(...extent.map(r=>Math.max(W/2-r.x,r.x+r.w-W/2)));
         const ry=Math.max(...extent.map(r=>Math.max(H/2-r.y,r.y+r.h-H/2)));
@@ -145,10 +181,13 @@
       const part=a.settings.compound_frame && CompoundFrame.operand(a.settings,selectedPart(),W,H), editRect=part?part.rect:L.crop;
       const box=$('crop-outline');box.classList.toggle('compound-edit',!!part);box.style.transform=part?'rotate('+part.angle+'deg)':'none';box.hidden=!source||unsupported;$('crop-resize').hidden=g.frame.mode!=='custom';Object.assign(box.style,{left:L.sourceLeft+editRect.x*L.k+'px',top:L.sourceTop+editRect.y*L.k+'px',width:editRect.w*L.k+'px',height:editRect.h*L.k+'px',borderRadius:'0'});
       $('crop-shape').setAttribute('viewBox',`0 0 ${Math.max(editRect.w,.001)} ${Math.max(editRect.h,.001)}`);$('crop-shape-path').setAttribute('d',G.outline(part?part.geometry:g,W,H));
-      const pivot=G.frameAnchor(basis,W,H),handle=$('frame-anchor-handle');handle.hidden=!source||unsupported||anchorTarget!=='frame';handle.style.left=L.sourceLeft+pivot[0]*L.k+'px';handle.style.top=L.sourceTop+pivot[1]*L.k+'px';dot.style.opacity=anchorTarget==='frame'?'.45':'1';dot.style.pointerEvents=anchorTarget==='frame'?'none':'auto';onLayout();
+      const marker=$('shape-pivot'),pivot=G.frameAnchor(basis,W,H);
+      marker.hidden=!source||!part||!basis.frameAnchorRect||anchorTarget!=='frame'||Math.hypot(part.pivot[0]-pivot[0],part.pivot[1]-pivot[1])<1e-6;
+      if(!marker.hidden){marker.style.left=L.sourceLeft+part.pivot[0]*L.k+'px';marker.style.top=L.sourceTop+part.pivot[1]*L.k+'px';}
+      const handle=$('frame-anchor-handle');handle.hidden=!source||unsupported||anchorTarget!=='frame';handle.style.left=L.sourceLeft+pivot[0]*L.k+'px';handle.style.top=L.sourceTop+pivot[1]*L.k+'px';dot.style.opacity=anchorTarget==='frame'?'.45':'1';dot.style.pointerEvents=anchorTarget==='frame'?'none':'auto';onLayout();
 
     }
-    for(const [axis,id] of ['anchor-x','anchor-y'].entries()){const el=$(id);el.oninput=()=>{const a=current(),n=Number(el.value);if(!a||el.value===''||!Number.isFinite(n))return;stop();(anchorTarget==='frame'?a.settings.geometry.frame:a.settings.geometry).anchor[axis]=n/100;apply();};el.onchange=sync;}
+    for(const [axis,id] of ['anchor-x','anchor-y'].entries()){const el=$(id);el.oninput=()=>{const a=current(),n=Number(el.value);if(!a||el.value===''||!Number.isFinite(n))return;stop();anchorOwner().anchor[axis]=n/100;apply();};el.onchange=sync;}
     for(const b of document.querySelectorAll('[data-transform-tool]'))b.onclick=()=>{transformTool=b.dataset.transformTool;sync();};
     for(const id of ['x','y','rotation','scale'])for(const suffix of ['','-number']){const el=$('material-'+id+suffix);el.oninput=()=>{const a=current(),n=Number(el.value);if(!a||el.value===''||!Number.isFinite(n)||(id==='scale'&&n<0))return;stop();const t=a.settings.geometry.transform;if(id==='x'||id==='y')t.position_px[id==='x'?0:1]=n;else t[id==='scale'?'scale':'rotation_deg']=id==='scale'?n/100:n;apply();};el.onchange=sync;}
     for(const button of $('frame-picker').querySelectorAll('[data-frame]'))button.onclick=()=>{const a=current();if(!a)return;
@@ -158,23 +197,25 @@
         const s=a.settings,{W,H}=dimensions();
         shapeId=s.geometry.frame.mode==='auto'?1:CompoundFrame.add(s,shapeId,W,H,Number($('project-fps').value));
         G.selectShape(selectedFrame(),shape);
+        if(G.isPolystar(selectedFrame()))selectedFrame().rotation_deg=0;
         picker(false);stackChanged();revealSelection();$('compound-toggle').focus();return;
       }
       if(stack && (shape==='auto'||shape==='unsupported')){
         if(stack.parts.length!==1)return;
-        if(!confirm('替换当前形状并清除它的基础位置和旋转？'))return;
+        if(!confirm('替换当前形状并清除它的偏移和旋转？'))return;
         if(stack.motion_mode==='individual')a.settings.frame_effect=stack.parts[0].motion;
         delete a.settings.compound_frame;shapeId=1;
       }
-      stop();G.selectShape(selectedFrame(),shape);picker(false);apply();onCompoundChange();$('frame-picker-open').focus();};
+      stop();if(selectedPart()&&shape!==selectedFrame().shape)selectedPart().angle_deg=0;
+      G.selectShape(selectedFrame(),shape);picker(false);apply();onCompoundChange();focusPickerButton();};
     for(const button of $('frame-ratios').children)button.onclick=()=>{if(!current())return;stop();const {W,H}=dimensions();G.setAspect(selectedFrame(),button.dataset.aspect,W,H);apply();};
     $('frame-lock').onclick=()=>{if(!current())return;stop();G.toggleLock(selectedFrame());apply();};
     $('frame-swap').onclick=()=>{if(!current())return;stop();G.swapXY(selectedFrame());apply();};
-    for(const [name,key] of [['points','points'],['radius','outer_radius_px'],['rotation','rotation_deg'],['inner-radius','inner_radius_px'],['round-corners','round_corners_px']])for(const suffix of ['','-number']){const el=$('polygon-'+name+suffix);el.oninput=()=>{const a=current(),n=Number(el.value);if(!a||el.value===''||!Number.isFinite(n)||(name==='points'&&(!Number.isSafeInteger(n)||n<3||n>1000))||(['radius','inner-radius','round-corners'].includes(name)&&n<0))return;stop();selectedFrame()[key]=n;apply();};el.onchange=()=>{el.value=selectedFrame()[key];sync();};}
+    for(const [name,key] of [['points','points'],['radius','outer_radius_px'],['inner-radius','inner_radius_px'],['round-corners','round_corners_px']])for(const suffix of ['','-number']){const el=$('polygon-'+name+suffix);el.oninput=()=>{const a=current(),n=Number(el.value);if(!a||el.value===''||!Number.isFinite(n)||(name==='points'&&(!Number.isSafeInteger(n)||n<3||n>1000))||(['radius','inner-radius','round-corners'].includes(name)&&n<0))return;stop();selectedFrame()[key]=n;apply();};el.onchange=()=>{el.value=selectedFrame()[key];sync();};}
     for(const axis of ['width','height','radius'])for(const suffix of ['','-number']){const el=$('frame-'+axis+suffix);el.oninput=()=>{const a=current(),v=Number(el.value);if(!a||el.value===''||!Number.isFinite(v)||v<0)return;stop();const {W,H}=dimensions(),f=selectedFrame();if(axis==='radius')f.radius_px=v;else G.resize(f,axis,v,W,H,suffix==='');apply();};el.onchange=()=>{el.value=+selectedFrame()[axis==='radius'?'radius_px':axis+'_px'].toFixed(2);sync();};}
     function begin(e,type){if(e.button!==0||!current()||!lastLayout||getKind()!=='source')return;if(type==='material'&&e.target.closest('button'))return;e.preventDefault();e.stopPropagation();if(document.activeElement instanceof HTMLInputElement)document.activeElement.blur();stop();const {W,H}=dimensions(),r=$('drop-zone').getBoundingClientRect(),g=current().settings.geometry,t=g.transform,center=[r.left+lastLayout.sourceLeft+(W/2+t.position_px[0])*lastLayout.k,r.top+lastLayout.sourceTop+(H/2+t.position_px[1])*lastLayout.k];drag={type:type==='material'?transformTool:type,L:lastLayout,W,H,left:r.left,top:r.top,x:e.clientX,y:e.clientY,position:[...t.position_px],scale:t.scale,rotation:t.rotation_deg,angle:Math.atan2(e.clientY-center[1],e.clientX-center[0]),distance:Math.max(10,Math.hypot(e.clientX-center[0],e.clientY-center[1])),center};e.currentTarget.setPointerCapture(e.pointerId);}
     function move(e){if(!drag)return;e.stopPropagation();const a=current();if(!a)return;const d=drag,g=a.settings.geometry,t=g.transform,x=(e.clientX-d.left-d.L.sourceLeft)/d.L.k,y=(e.clientY-d.top-d.L.sourceTop)/d.L.k;
-      if(d.type==='anchor'||d.type==='frame-anchor'){const r=G.rect(CompoundFrame.basis(a.settings,d.W,d.H),d.W,d.H);if(r.w&&r.h)(d.type==='anchor'?g:g.frame).anchor=[(x-r.x)/r.w,(y-r.y)/r.h];}
+      if(d.type==='anchor'||d.type==='frame-anchor'){const owner=d.type==='anchor'?g:anchorOwner(),basis=CompoundFrame.basis(a.settings,d.W,d.H),r=(d.type==='frame-anchor'&&basis.frameAnchorRect)||G.rect(basis,d.W,d.H);if(r.w&&r.h)owner.anchor=[(x-r.x)/r.w,(y-r.y)/r.h];}
       else if(d.type==='move'){let dx=e.clientX-d.x,dy=e.clientY-d.y;if(e.shiftKey){if(!d.axis&&Math.max(Math.abs(dx),Math.abs(dy))>=3)d.axis=Math.abs(dx)>=Math.abs(dy)?'x':'y';if(d.axis==='x')dy=0;else if(d.axis==='y')dx=0;else dx=dy=0;}else d.axis=null;t.position_px=[d.position[0]+dx/d.L.k,d.position[1]+dy/d.L.k];}
       else if(d.type==='rotate'){const angle=Math.atan2(e.clientY-d.center[1],e.clientX-d.center[0]),delta=Math.atan2(Math.sin(angle-d.angle),Math.cos(angle-d.angle));t.rotation_deg+=delta*180/Math.PI;d.angle=angle;}
       else if(d.type==='scale')t.scale=Math.max(0,d.scale*Math.hypot(e.clientX-d.center[0],e.clientY-d.center[1])/d.distance);

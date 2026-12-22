@@ -25,7 +25,7 @@ function createMotionPresetUI({current,target,fps,uuid,onApply,toast,onLibraryCh
     const sync=dir?'\n此操作会同步'+verb+'「'+dir+'」中的对应文件。':'';
     return confirm(verb+'预设「'+name+'」？'+sync);
   }
-  $('motion-preset-delete').onclick=()=>action(()=>{if(!confirmChange('删除'))return;store.remove(selected);selected=null;render();toast('预设已删除');});
+  $('motion-preset-delete').onclick=()=>action(()=>{if(!confirmChange('删除'))return;store.remove(selected);selected=null;render();toggle.focus();toast('预设已删除');});
   $('motion-preset-overwrite').onclick=()=>action(()=>{if(!confirmChange('覆盖'))return;store.overwrite(selected,capture());toast('预设已覆盖保存');});
   $('motion-preset-import').onclick=()=>action(()=>{const a=current();if(!a)throw Error('请先选择素材');const p=store.get(selected);if(p.target!==target())throw Error('预设所属动效层不同');const settings=MotionPresets.apply(a.settings,p,fps(),uuid);onApply(settings);close();toast('已导入预设「'+p.name+'」');});
   document.addEventListener('click',e=>{if(!toolbar.contains(e.target))close();});

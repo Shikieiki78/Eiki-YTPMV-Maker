@@ -13,6 +13,7 @@
   }
 
   const SEMANTICS='ordered-boolean-stack-exclusive-motion';
+  const OFFSET_SEMANTICS='ordered-boolean-stack-frame-offset-pivots';
   const modes=['group','individual','legacy-combined'];
   function newPart(id,fps){
     const motion=F.addEffectStack(F.defaults(fps)).frame_effect;
@@ -26,7 +27,7 @@
       G.selectShape(base,'rectangle');
       Object.assign(base,{width_px:W,height_px:H,aspect:'custom',locked:false,ratio:W/H});
     }
-    return settings.compound_frame={parts:[newPart(1,fps)],operators:[],motion_mode:'group'};
+    return settings.compound_frame={parts:[newPart(1,fps)],operators:[],motion_mode:'group',pivot_mode:'frame-offset'};
   }
   function frameOf(s,part){return part.frame || s.geometry.frame;}
   function add(s,selectedId,W,H,fps){
@@ -36,8 +37,7 @@
     const next=newPart(Math.max(...parts.map(p=>p.id))+1,fps);
     next.frame=structuredClone(frameOf(s,selected));
     delete next.frame.stroke;
-    next.offset_px=[...selected.offset_px];
-    next.angle_deg=selected.angle_deg;
+    stack.pivot_mode='frame-offset';
     parts.splice(i+1,0,next);
     stack.operators.splice(i,0,'intersection');
     return next.id;
@@ -61,7 +61,11 @@
   }
   function remove(s,index){
     const stack=s.compound_frame;
-    if(stack.parts.length===1)return;
+    if(!stack||stack.parts.length===1){
+      delete s.compound_frame;
+      G.selectShape(s.geometry.frame,'auto');
+      return;
+    }
     const parts=stack.parts.filter((_,i)=>i!==index);
     replaceOrder(s,parts);
     stack.operators.splice(Math.max(0,index-1),1);
@@ -82,6 +86,7 @@
   }
   function validate(s){
     const stack=s.compound_frame;
+    if(stack?.pivot_mode!==undefined&&stack.pivot_mode!=='frame-offset')throw Error('未知的形状锚点模式');
     if(!Array.isArray(stack?.parts)||!stack.parts.length||!modes.includes(stack.motion_mode)||
        !Array.isArray(stack.operators)||stack.operators.length!==stack.parts.length-1||
        stack.operators.some(op=>!Object.hasOwn(operations,op)))throw Error('形状列表、动效模式或合并顺序无效');
@@ -100,21 +105,38 @@
       F.validate({...s,compound_frame:undefined,frame_effect:motion});
     }
   }
-  function operand(s,part,W,H){
+  // An unshifted reference keeps the common anchor independent of operand
+  // order, offsets and the changing bounds of the boolean result.
+  function anchorRect(s,W,H){
+    if(s.compound_frame?.pivot_mode!=='frame-offset')return null;
+    let w=0,h=0;
+    for(const part of s.compound_frame.parts){
+      const r=G.rect({frame:frameOf(s,part)},W,H);
+      w=Math.max(w,r.w);h=Math.max(h,r.h);
+    }
+    return {x:(W-w)/2,y:(H-h)/2,w,h};
+  }
+  function operand(s,part,W,H,ref=anchorRect(s,W,H)){
     const geometry={...s.geometry,frame:frameOf(s,part)},rect=G.rect(geometry,W,H);
     rect.x+=part.offset_px[0];rect.y+=part.offset_px[1];
     const center=[rect.x+rect.w/2,rect.y+rect.h/2];
-    const angle=part.angle_deg*Math.PI/180,c=Math.abs(Math.cos(angle)),n=Math.abs(Math.sin(angle));
+    const angle=(part.angle_deg%360)*Math.PI/180,c=Math.abs(Math.cos(angle)),n=Math.abs(Math.sin(angle));
     const w=rect.w*c+rect.h*n,h=rect.w*n+rect.h*c;
-    return {geometry,rect,center,angle:part.angle_deg,motion:part.motion,extent:{x:center[0]-w/2,y:center[1]-h/2,w,h}};
+    const anchor=s.geometry.frame.anchor||[.5,.5];
+    const dx=ref?(anchor[0]-.5)*ref.w:0,dy=ref?(anchor[1]-.5)*ref.h:0;
+    const pivot=[center[0]+dx,center[1]+dy];
+    // Express the displacement in the unrotated path's coordinate system.
+    const local=[dx*Math.cos(angle)+dy*Math.sin(angle),dy*Math.cos(angle)-dx*Math.sin(angle)];
+    const localRect={...rect,x:pivot[0]-rect.w/2-local[0],y:pivot[1]-rect.h/2-local[1]};
+    return {geometry,rect,center,pivot,localRect,angle:part.angle_deg%360,motion:part.motion,extent:{x:center[0]-w/2,y:center[1]-h/2,w,h}};
   }
   function outline(part, W, H, elapsed, index, fps, source, saved) {
-    const {rect, center, geometry, motion} = part;
+    const {rect, center, geometry, motion, pivot, localRect} = part;
     const sample=source?{scale:1,mirror:1,mirrorY:1,rotation:0}:F.sample(motion,elapsed,index,fps);
     sample.rotation+=part.angle*(sample.mirror??1)*(sample.mirrorY??1);
-    const transform=G.effectMatrix(center,sample,center);
+    const transform=G.effectMatrix(pivot,sample,center);
     if (!rect.w || !rect.h || Math.abs(transform[0]*transform[3]-transform[1]*transform[2]) === 0) return null;
-    const translation = [1,0,0,1,rect.x,rect.y];
+    const translation = [1,0,0,1,localRect.x,localRect.y];
     const f=geometry.frame;
     const shapeKey=JSON.stringify([f.shape,rect.w,rect.h,rect.radius,f.points,f.outer_radius_px,
       f.inner_radius_px,f.rotation_deg,f.round_corners_px]);
@@ -132,10 +154,11 @@
     const c = s.compound_frame;
     const staticParts=source || c.motion_mode==='group';
     cache.shapes ||= new WeakMap();
+    const ref=anchorRect(s,W,H);
     const inputs=c.parts.map(part=>{
       let entry=cache.shapes.get(part);
       if(!entry){entry={};cache.shapes.set(part,entry);}
-      return outline(operand(s,part,W,H),W,H,elapsed,index,fps,staticParts,entry);
+      return outline(operand(s,part,W,H,ref),W,H,elapsed,index,fps,staticParts,entry);
     });
     const key=JSON.stringify([c.operators,inputs.map(item=>item && [item.shapeKey,item.matrix])]);
     if(cache.key===key)return cache.result;
@@ -168,16 +191,21 @@
     let bounds;
     if(path){const b=path.bounds;bounds={x:b.x,y:b.y,w:b.width,h:b.height};}
     else {
-      const boxes=s.compound_frame.parts.map(part=>operand(s,part,W,H).extent);
+      const boxes=s.compound_frame.parts.map(part=>operand(s,part,W,H,null).extent);
       const x=Math.min(...boxes.map(b=>b.x)),y=Math.min(...boxes.map(b=>b.y));
       bounds={x,y,w:Math.max(...boxes.map(b=>b.x+b.w))-x,h:Math.max(...boxes.map(b=>b.y+b.h))-y};
     }
     const center=[(bounds.x+bounds.w/2)/W,(bounds.y+bounds.h/2)/H];
-    return {...s.geometry,frame:{...s.geometry.frame,shape:'rectangle',center,
+    const stack=s.compound_frame;
+    const reference=stack.parts.length===1||stack.motion_mode==='individual'?anchorRect(s,W,H):null;
+    if(reference&&stack.parts.length===1){
+      reference.x+=stack.parts[0].offset_px[0];reference.y+=stack.parts[0].offset_px[1];
+    }
+    return {...s.geometry,frameAnchorRect:reference,frame:{...s.geometry.frame,shape:'rectangle',center,
       width_px:bounds.w,height_px:bounds.h,radius_px:0}};
   }
   function transformedBounds(path,matrix) {
     return path.getBounds(new (paperScope().Matrix)(...matrix));
   }
-  root.CompoundFrame = {SEMANTICS,ensure,add,move,remove,migrate,validate,frameOf,operand,merge,basis,transformedBounds};
+  root.CompoundFrame = {SEMANTICS,OFFSET_SEMANTICS,anchorRect,ensure,add,move,remove,migrate,validate,frameOf,operand,merge,basis,transformedBounds};
 })(window);

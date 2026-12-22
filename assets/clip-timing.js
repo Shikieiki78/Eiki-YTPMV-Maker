@@ -11,9 +11,27 @@
     const out={...old,time_unit:'project-frames',start_frame:start,end_frame:old.end_seconds===null?null:freeze?start:Math.max(start,Math.min(total-1,Math.ceil(old.end_seconds*fps/rate-1e-7)-1))};
     delete out.start_seconds;delete out.end_seconds;delete out.frame_display;P.valid(out);return out;
   }
-  function rescale(p,ratio,duration,fps,rate=p.rate){
-    const start=Math.round(p.start_frame*ratio),end=p.end_frame===null?null:p.start_frame===p.end_frame?start:Math.max(start,Math.round((p.end_frame+1)*ratio)-1),out={...p,rate,start_frame:start,end_frame:end};
-    if(Number.isFinite(duration)){const last=count(duration,fps,rate)-1;out.start_frame=Math.min(last,out.start_frame);if(out.end_frame!==null)out.end_frame=Math.min(last,out.end_frame);}return out;
+  // Keep the exact selection while editing rates. An explicit trim creates
+  // a new playback object and starts a new interval. No extra JSON fields.
+  const origins=new WeakMap();
+  function rescale(p,ratio,duration,fps,rate=p.rate,timeline){
+    const step=Math.abs(rate)/fps,oldStep=step*ratio;
+    const original=origins.get(p)??{start:p.start_frame*oldStep,stop:p.end_frame===null?null:(p.end_frame+1)*oldStep,frozen:p.start_frame===p.end_frame};
+    const last=Number.isFinite(duration)?count(duration,fps,rate)-1:Infinity;
+    const roundFrame=t=>Math.round(snap(t/step));
+    let start=Math.min(last,roundFrame(original.start));
+    if(original.frozen&&timeline){
+      const index=t=>timeline.constant?P.sourceIndex(t,timeline.nominalFps,timeline.frameCount):indexAt(timeline,t);
+      const target=index(original.start);
+      // At most one adjacent grid point can be closer on the other side.
+      if(index(start*step)!==target){
+        const neighbor=start+(start*step>original.start?-1:1);
+        if(neighbor>=0&&neighbor<=last&&index(neighbor*step)===target)start=neighbor;
+      }
+    }
+    const end=original.stop===null?null:original.frozen?start:Math.min(last,Math.max(start,roundFrame(original.stop)-1));
+    const out={...p,rate,start_frame:start,end_frame:end};
+    origins.set(out,original);return out;
   }
   function seekTime(timeline,time){
     if(!timeline)throw Error('正在读取视频帧时间表，请稍候');

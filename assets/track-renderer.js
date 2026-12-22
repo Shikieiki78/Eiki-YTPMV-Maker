@@ -5,6 +5,8 @@
   const pause=()=>new Promise(resolve=>setTimeout(resolve,0));
 
   function snapshot(asset,timeline,fps){
+    if(asset?.loadError)throw Error(asset.loadError);
+    if(asset?.loading||asset?.replacement)throw Error('正在读取素材，请稍后再试。');
     if(!asset?.url||!asset.source.width||!asset.source.height)throw Error('请先关联素材并等待读取尺寸。');
     const s=structuredClone(asset.settings);
     if(ProjectExchange.incomplete(s)||s.compound_frame?.parts.some(p=>p.motion.unsupported_effects?.length))
@@ -13,7 +15,7 @@
     if(s.compound_frame)C.validate(s);
     let duration,clipLength=1;
     if(asset.kind==='video'){
-      if(!asset.timing)throw Error(asset.timingError||'正在读取原视频帧信息，请稍后再试。');
+      if(!asset.timing)throw Error('正在读取原视频帧信息，请稍后再试。');
       duration=Math.min(asset.timing.duration,asset.source.duration_seconds);
       clipLength=ClipTiming.display(s.playback,duration,fps,asset.timing).length;
     }

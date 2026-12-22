@@ -39,10 +39,15 @@
     const legacy=p.requirements.motion_contract<3;const names=p.kind==='motion'?Array.from(new Set(p.payload.motion.effects.map(e=>e.type))):TYPES.filter(t=>!legacy||t!=='opacity');keys(p.requirements.effects,names);for(const [type,version] of Object.entries(p.requirements.effects)){if(!TYPES.includes(type)||version!==(type==='scale'&&!legacy?2:1))throw Error(type+' 动效版本尚不支持，请更新动效台');}if(legacy&&(names.includes('opacity')||(p.kind==='motion'?p.payload.motion.effects.filter(e=>e.type==='scale').map(e=>e.params):[p.payload.material.effects.scale,p.payload.frame.effects.scale]).some(p=>p.locked===false)))throw Error('XY 缩放与不透明度需要动效规则版本 3');const e=encode(p.kind,p.payload);
     return [e];
   }
+  function motionPath(p){
+    const name=p.name.replace(/[<>:"/\\|?*\x00-\x1f]/g,'_').replace(/[. ]+$/,'').slice(0,40)||'预设';
+    const id=p.id.replace(/[^a-zA-Z0-9_-]/g,'_').slice(0,80);
+    return (p.target==='material'?'素材动效/':'素材框动效/')+'预设-'+name+'-'+id+'.json';
+  }
   function files(defaults,presets){
     const out=[{path:'默认值/默认值.json',text:JSON.stringify(encode('defaults',defaults),null,2)+'\n'}],paths=new Set(out.map(x=>x.path.normalize('NFC').toLowerCase()));
-    for(const p of presets){const document=encode('motion',p),name=p.name.replace(/[<>:"/\\|?*\x00-\x1f]/g,'_').replace(/[. ]+$/,'').slice(0,40)||'预设',id=p.id.replace(/[^a-zA-Z0-9_-]/g,'_').slice(0,80);const path=(p.target==='material'?'素材动效/':'素材框动效/')+'预设-'+name+'-'+id+'.json';const key=path.normalize('NFC').toLowerCase();if(paths.has(key))throw Error('预设文件名发生冲突，请更改预设名称');paths.add(key);out.push({path,text:JSON.stringify(document,null,2)+'\n'});}
+    for(const p of presets){const document=encode('motion',p),path=motionPath(p);const key=path.normalize('NFC').toLowerCase();if(paths.has(key))throw Error('预设文件名发生冲突，请更改预设名称');paths.add(key);out.push({path,text:JSON.stringify(document,null,2)+'\n'});}
     return out;
   }
-  const api={FORMAT,VERSION,CONTRACT,APP,MAX_BYTES,encode,decode,files,migrations};if(typeof module==='object')module.exports=api;else root.PresetFormat=api;
+  const api={FORMAT,VERSION,CONTRACT,APP,MAX_BYTES,encode,decode,motionPath,files,migrations};if(typeof module==='object')module.exports=api;else root.PresetFormat=api;
 })(typeof window==='object'?window:globalThis);

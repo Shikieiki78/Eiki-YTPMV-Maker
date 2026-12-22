@@ -55,7 +55,7 @@
   function alignBounds(bounds,target,u,v){return [target.x+target.w*u-(bounds.x+bounds.w*u),target.y+target.h*v-(bounds.y+bounds.h*v)];}
   function alignFrame(g,W,H,u,v){const delta=alignBounds(rect(g,W,H),{x:0,y:0,w:W,h:H},u,v);g.frame.center=[g.frame.center[0]+delta[0]/W,g.frame.center[1]+delta[1]/H];}
   function alignFrameToAnchor(g){g.frame.center=[...g.anchor];}
-  function frameAnchor(g,W,H){const r=rect(g,W,H),a=g.frame.anchor||[.5,.5];return [r.x+r.w*a[0],r.y+r.h*a[1]];}
+  function frameAnchor(g,W,H){const r=g.frameAnchorRect||rect(g,W,H),a=g.frame.anchor||[.5,.5];return [r.x+r.w*a[0],r.y+r.h*a[1]];}
   function setFrameAnchor(g,W,H,point){const r=rect(g,W,H);if(r.w===0||r.h===0)return false;g.frame.anchor=[(point[0]-r.x)/r.w,(point[1]-r.y)/r.h];return true;}
   function frameAnchorToMaterial(g,W,H){return setFrameAnchor(g,W,H,[g.anchor[0]*W,g.anchor[1]*H]);}
   function alignFrameAnchor(g,W,H){const p=frameAnchor(g,W,H);g.frame.center=[g.frame.center[0]+g.anchor[0]-p[0]/W,g.frame.center[1]+g.anchor[1]-p[1]/H];}

@@ -9,7 +9,13 @@
     const all=()=>[...getPresets(),...mine];
     function store(){try{localStorage.setItem(KEY,JSON.stringify(mine));return true;}catch{toast('浏览器未能保存曲线库，目前仅在本次页面有效；可导出备份。');return false;}}
     function apply(points,preset){if(!getCurve())return;onChange({type:'cubic-bezier',id:preset?.id||'custom',name:preset?.name||'自定义 Bézier',control_points:[...points]});sync();}
-    function same(p,c){return p.id===c?.id&&p.control_points.every((n,i)=>n===c.control_points[i]);}
+    function same(p,c){
+      if(!c||!p.control_points.every((n,i)=>n===c.control_points[i]))return false;
+      if(p.id===c.id)return true;
+      // Older built-ins used a namespace. Keep user presets distinct even for identical handles.
+      return typeof c.id==='string'&&!p.id.startsWith('user:')&&!c.id.startsWith('user:')&&
+        p.name===c.name&&(c.id.endsWith(':'+p.id)||p.id.endsWith(':'+c.id));
+    }
     function sync(){const c=getCurve();if(!c)return;const p=c.control_points;
       $('curve-path').setAttribute('d',path(p));
       for(let i=0;i<2;i++){const x=24+p[i*2]*232,y=256-p[i*2+1]*232,line=$('curve-tangent-'+i),handle=$('curve-handle-'+i);line.setAttribute('x2',x);line.setAttribute('y2',y);handle.setAttribute('cx',x);handle.setAttribute('cy',y);handle.setAttribute('aria-label',`${i?'终点':'起点'}手柄：X ${p[i*2].toFixed(2)}，Y ${p[i*2+1].toFixed(2)}；方向键微调`);}
